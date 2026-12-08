@@ -22,7 +22,7 @@ struct PDFKitContainerView: UIViewRepresentable {
         pdfView.displayDirection = .vertical
         pdfView.usePageViewController(false)
         pdfView.pageShadowsEnabled = false
-        ppdfView.interpolationQuality = .low
+        pdfView.interpolationQuality = .low
         pdfView.document = pdfDocument
 
         let tapGesture = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
