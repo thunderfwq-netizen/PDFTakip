@@ -1,0 +1,65 @@
+name: Build Unsigned iOS IPA (PDFTakip)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build PDFTakip.ipa
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode Version
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer 2>/dev/null || true
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode Project
+        run: |
+          xcodegen generate --spec project.yml
+
+      - name: Build Unsigned Release App
+        run: |
+          xcodebuild \
+            -project PDFTakip.xcodeproj \
+            -scheme PDFTakip \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Payload into PDFTakip.ipa
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/PDFTakip.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Hata: PDFTakip.app bulunamadi!"
+            exit 1
+          fi
+          rm -rf Payload PDFTakip.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -9 PDFTakip.ipa Payload
+          ls -lh PDFTakip.ipa
+
+      - name: Upload PDFTakip.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFTakip-Unsigned-IPA
+          path: PDFTakip.ipa
+          retention-days: 30
