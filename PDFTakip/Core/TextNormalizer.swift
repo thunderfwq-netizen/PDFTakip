@@ -9,8 +9,7 @@ enum TextNormalizer {
         "the", "a", "an", "in", "on", "of", "to", "is", "it", "and", "or"
     ]
 
-    /// Satır sonu tire ile bölünmüş kelimeleri birleştirir (örn: "geliş-
-tirme" -> "geliştirme").
+    /// Satır sonu tire ile bölünmüş kelimeleri birleştirir (örn: "geliş-tirme" -> "geliştirme").
     static func rejoinHyphenatedLines(_ text: String) -> String {
         let pattern = #"([\p{L}])-\s*[\r\n]+\s*([\p{L}])"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
