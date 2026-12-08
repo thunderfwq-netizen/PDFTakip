@@ -14,6 +14,7 @@ final class SpeechRecognizerService {
     private var watchdogTimer: Timer?
     private var isActive = false
     private var preferOnDevice = true
+    private var consecutiveErrorCount = 0
     private var contextualStrings: [String] = []
 
     private var onTranscript: ((String, Bool) -> Void)?
@@ -110,6 +111,7 @@ final class SpeechRecognizerService {
         let newSessionID = UUID()
         let newRequest = SFSpeechAudioBufferRecognitionRequest()
         newRequest.shouldReportPartialResults = true
+        newRequest.addsPunctuation = false
         newRequest.taskHint = .dictation
 
         requestLock.lock()
@@ -143,6 +145,7 @@ final class SpeechRecognizerService {
             if let result = result {
                 let text = result.bestTranscription.formattedString
                 if !text.isEmpty {
+                    self.consecutiveErrorCount = 0
                     self.onTranscript?(text, result.isFinal)
                 }
                 if result.isFinal {
@@ -152,8 +155,10 @@ final class SpeechRecognizerService {
             }
 
             if error != nil {
-                // Sessizlik veya sistem zaman aşımı -> AVAudioEngine durmadan 200ms içinde yeni oturum aç
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                // Art arda hatalarda kademeli bekleme (0.25s -> 0.5s -> 1.0s -> 2.0s) ile pil ve kota koruması
+                self.consecutiveErrorCount += 1
+                let delay = min(2.0, 0.25 * pow(2.0, Double(min(self.consecutiveErrorCount - 1, 3))))
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self = self, self.isActive else { return }
                     self.requestLock.lock()
                     let stillSame = (self.currentSessionID == newSessionID)

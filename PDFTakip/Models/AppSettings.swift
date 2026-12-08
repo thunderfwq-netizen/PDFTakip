@@ -80,14 +80,83 @@ enum HighlightColorOption: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum FocusFontDesign: String, CaseIterable, Identifiable, Codable {
+    case serif = "Kitap (Serif)"
+    case sans = "Modern (Sans)"
+    case rounded = "Yuvarlak"
+    case mono = "Eşit Aralıklı"
+
+    var id: String { rawValue }
+
+    var swiftUIDesign: Font.Design {
+        switch self {
+        case .serif: return .serif
+        case .sans: return .default
+        case .rounded: return .rounded
+        case .mono: return .monospaced
+        }
+    }
+}
+
+enum HighlightStyleOption: String, CaseIterable, Identifiable, Codable {
+    case filled = "Dolgulu"
+    case underline = "Altı Çizili"
+    case bordered = "Çerçeveli"
+
+    var id: String { rawValue }
+}
+
+enum PiPCardTheme: String, CaseIterable, Identifiable, Codable {
+    case dark = "Koyu"
+    case light = "Açık"
+    case sepia = "Sepya"
+
+    var id: String { rawValue }
+
+    var backgroundUIColor: UIColor {
+        switch self {
+        case .dark: return UIColor(red: 0.09, green: 0.10, blue: 0.14, alpha: 1.0)
+        case .light: return UIColor(red: 0.97, green: 0.97, blue: 0.98, alpha: 1.0)
+        case .sepia: return UIColor(red: 0.95, green: 0.91, blue: 0.82, alpha: 1.0)
+        }
+    }
+
+    var primaryTextUIColor: UIColor {
+        switch self {
+        case .dark: return UIColor(white: 0.92, alpha: 1.0)
+        case .light: return UIColor(white: 0.12, alpha: 1.0)
+        case .sepia: return UIColor(red: 0.22, green: 0.17, blue: 0.11, alpha: 1.0)
+        }
+    }
+
+    var secondaryTextUIColor: UIColor {
+        switch self {
+        case .dark: return UIColor(white: 0.60, alpha: 1.0)
+        case .light: return UIColor(white: 0.45, alpha: 1.0)
+        case .sepia: return UIColor(red: 0.45, green: 0.37, blue: 0.28, alpha: 1.0)
+        }
+    }
+}
+
 struct AppSettings: Codable, Equatable {
     var theme: ReaderTheme = .light
     var highlightColor: HighlightColorOption = .yellow
+    var highlightStyle: HighlightStyleOption = .filled
+    var focusFontDesign: FocusFontDesign = .serif
     var focusFontSize: Double = 22.0
+    var focusLineSpacing: Double = 10.0
+    var dimPastWords: Bool = true
+    var keepScreenAwake: Bool = true
+    var hapticsEnabled: Bool = true
+    var pipTheme: PiPCardTheme = .dark
+    var autoFetchAIMeaning: Bool = true
     var speechLanguage: SpeechLanguage = .turkish
-    var sttEngine: STTEngineMode = .appleSpeech
+    var sttEngine: STTEngineMode = .appleAnalyzer
     var preferOnDeviceRecognition: Bool = true
-    var lookaheadWindowSize: Int = 7
+    var deepgramModel: DeepgramModelOption = .nova3
+    var classroomModeEnabled: Bool = true
+    var wideResyncEnabled: Bool = true
+    var lookaheadWindowSize: Int = 8
     var simulatorWPM: Double = 150.0
     var simulatorSkipWords: Bool = false
 }

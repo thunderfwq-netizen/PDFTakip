@@ -1,4 +1,4 @@
-name: Build Unsigned iOS IPA (PDFTakip)
+name: Build Unsigned iOS IPA (t'Lectio)
 
 on:
   push:
@@ -9,16 +9,15 @@ on:
 
 jobs:
   build-ipa:
-    name: Build PDFTakip.ipa
+    name: Build tLectio.ipa
     runs-on: macos-15
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode Version
+      - name: Check Xcode Version
         run: |
-          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer 2>/dev/null || true
           xcodebuild -version
 
       - name: Install XcodeGen
@@ -44,22 +43,22 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package Payload into PDFTakip.ipa
+      - name: Package Payload into tLectio.ipa
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/PDFTakip.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "Hata: PDFTakip.app bulunamadi!"
             exit 1
           fi
-          rm -rf Payload PDFTakip.ipa
+          rm -rf Payload tLectio.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r -9 PDFTakip.ipa Payload
-          ls -lh PDFTakip.ipa
+          zip -r -9 tLectio.ipa Payload
+          ls -lh tLectio.ipa
 
-      - name: Upload PDFTakip.ipa Artifact
+      - name: Upload tLectio.ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PDFTakip-Unsigned-IPA
-          path: PDFTakip.ipa
+          name: tLectio-Unsigned-IPA
+          path: tLectio.ipa
           retention-days: 30

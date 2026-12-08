@@ -43,6 +43,6 @@ struct VocabularyExportDocument: Transferable {
         DataRepresentation(exportedContentType: .plainText) { doc in
             Data(doc.content.utf8)
         }
-        .suggestedFileName("PDFTakip_Kelime_Defteri.txt")
+        .suggestedFileName("tLectio_Kelime_Defteri.txt")
     }
 }

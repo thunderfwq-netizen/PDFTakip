@@ -9,11 +9,14 @@ final class DeepgramWebSocketService {
     private var urlSession: URLSession?
     private var audioConverter: AVAudioConverter?
     private var sourceFormat: AVAudioFormat?
+    private var reusablePCMBuffer: AVAudioPCMBuffer?
     private var keepAliveTimer: Timer?
 
     private var isActive = false
     private var apiKey: String = ""
     private var language: SpeechLanguage = .turkish
+    private var model: DeepgramModelOption = .nova3
+    private var keyterms: [String] = []
     private var onTranscript: ((String, Bool) -> Void)?
     private var onStatusChange: ((String) -> Void)?
     private var onError: ((String) -> Void)?
@@ -28,6 +31,8 @@ final class DeepgramWebSocketService {
     func start(
         apiKey: String,
         language: SpeechLanguage,
+        model: DeepgramModelOption = .nova3,
+        keyterms: [String] = [],
         onTranscript: @escaping (String, Bool) -> Void,
         onStatusChange: @escaping (String) -> Void,
         onError: @escaping (String) -> Void
@@ -36,6 +41,8 @@ final class DeepgramWebSocketService {
 
         self.apiKey = apiKey
         self.language = language
+        self.model = model
+        self.keyterms = Array(keyterms.prefix(35))
         self.onTranscript = onTranscript
         self.onStatusChange = onStatusChange
         self.onError = onError
@@ -81,9 +88,14 @@ final class DeepgramWebSocketService {
 
         let ratio = targetFormat.sampleRate / inputFormat.sampleRate
         let outputFrameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outputFrameCapacity) else {
-            return
+        sendLock.lock()
+        if reusablePCMBuffer == nil || (reusablePCMBuffer?.frameCapacity ?? 0) < outputFrameCapacity {
+            reusablePCMBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outputFrameCapacity)
         }
+        let pcmBuffer = reusablePCMBuffer
+        sendLock.unlock()
+        guard let pcmBuffer = pcmBuffer else { return }
+        pcmBuffer.frameLength = 0
 
         var hasProvidedInput = false
         var conversionError: NSError?
@@ -113,15 +125,24 @@ final class DeepgramWebSocketService {
         guard isActive else { return }
 
         var components = URLComponents(string: "wss://api.deepgram.com/v1/listen")!
-        components.queryItems = [
-            URLQueryItem(name: "model", value: "nova-2"),
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "model", value: model.rawValue),
             URLQueryItem(name: "language", value: language.deepgramCode),
             URLQueryItem(name: "encoding", value: "linear16"),
             URLQueryItem(name: "sample_rate", value: "16000"),
             URLQueryItem(name: "channels", value: "1"),
             URLQueryItem(name: "interim_results", value: "true"),
-            URLQueryItem(name: "smart_format", value: "false")
+            URLQueryItem(name: "smart_format", value: "false"),
+            URLQueryItem(name: "punctuate", value: "false"),
+            URLQueryItem(name: "endpointing", value: "100"),
+            URLQueryItem(name: "mip_opt_out", value: "true")
         ]
+        if model == .nova3 && !keyterms.isEmpty {
+            for term in keyterms {
+                items.append(URLQueryItem(name: "keyterm", value: term))
+            }
+        }
+        components.queryItems = items
 
         guard let url = components.url else { return }
         var request = URLRequest(url: url)
@@ -136,7 +157,7 @@ final class DeepgramWebSocketService {
         sendLock.unlock()
 
         task.resume()
-        onStatusChange?("Dinleniyor • Deepgram Pro (16kHz PCM)")
+        onStatusChange?("Dinleniyor • Deepgram \(model.rawValue.uppercased()) (100ms)")
         receiveNextMessage(from: task)
     }
 

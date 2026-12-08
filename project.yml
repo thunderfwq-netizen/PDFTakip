@@ -1,6 +1,6 @@
 name: PDFTakip
 options:
-  bundleIdPrefix: com.pdftakip
+  bundleIdPrefix: com.tlectio
   deploymentTarget:
     iOS: "16.0"
   xcodeVersion: "16.0"
@@ -26,7 +26,7 @@ targets:
           - "Resources/Info.plist"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.pdftakip.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.tlectio.app
         INFOPLIST_FILE: PDFTakip/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

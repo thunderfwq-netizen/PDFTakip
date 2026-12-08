@@ -9,13 +9,14 @@ enum TextNormalizer {
         "the", "a", "an", "in", "on", "of", "to", "is", "it", "and", "or"
     ]
 
-    /// Satır sonu tire ile bölünmüş kelimeleri birleştirir (örn: "geliş-
-tirme" -> "geliştirme").
+    /// Satır sonu tire ile bölünmüş kelimeleri birleştirir (örn: "geliş-" + "tirme" -> "geliştirme").
+    private static let hyphenRegex = try? NSRegularExpression(
+        pattern: #"([\p{L}])-\s*[\r\n]+\s*([\p{L}])"#,
+        options: []
+    )
+
     static func rejoinHyphenatedLines(_ text: String) -> String {
-        let pattern = #"([\p{L}])-\s*[\r\n]+\s*([\p{L}])"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
-            return text
-        }
+        guard let regex = hyphenRegex else { return text }
         let range = NSRange(text.startIndex..., in: text)
         return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "$1$2")
     }
@@ -83,5 +84,61 @@ tirme" -> "geliştirme").
 
         let distance = prev[n]
         return max(0.0, 1.0 - (Double(distance) / Double(maxLen)))
+    }
+
+    /// PDF içindeki karakter adları (cümle içi büyük harfli özel isimler) ve uzun/nadir edebiyat terimlerini çıkarır.
+    /// Deepgram Nova-3 `keyterm` parametresi için en değerli en fazla `limit` kelimeyi döndürür.
+    static func extractKeyterms(from tokens: [WordToken], limit: Int = 35) -> [String] {
+        guard !tokens.isEmpty else { return [] }
+
+        var scores: [String: Int] = [:]
+        var displayForm: [String: String] = [:]
+        var frequencies: [String: Int] = [:]
+
+        for idx in 0..<tokens.count {
+            let raw = tokens[idx].rawText.trimmingCharacters(in: .punctuationCharacters)
+            let norm = tokens[idx].normalizedText
+            guard norm.count >= 4, !shortStopWords.contains(norm) else { continue }
+            guard raw.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" || $0 == "-" }) else { continue }
+
+            frequencies[norm, default: 0] += 1
+            if displayForm[norm] == nil {
+                displayForm[norm] = raw
+            }
+
+            // Cümle başı değilse ve büyük harfle başlıyorsa yüksek olasılıkla özel isimdir (karakter/yer adı)
+            let isAfterSentenceEnd: Bool = {
+                guard idx > 0 else { return true }
+                let prev = tokens[idx - 1].rawText
+                return prev.hasSuffix(".") || prev.hasSuffix("!") || prev.hasSuffix("?") || prev.hasSuffix(":")
+            }()
+
+            if let firstChar = raw.first, firstChar.isUppercase, !isAfterSentenceEnd {
+                scores[norm, default: 0] += 6
+                displayForm[norm] = raw
+            } else if norm.count >= 8 {
+                scores[norm, default: 0] += 2
+            }
+        }
+
+        // Çok sık geçen sıradan kelimeleri ele, özel isim ve nadir edebiyat kelimelerini öne al
+        let ranked = scores.compactMap { norm, baseScore -> (String, Int)? in
+            guard let term = displayForm[norm] else { return nil }
+            let freq = frequencies[norm] ?? 1
+            let bonus = (freq >= 2 && freq <= 25) ? 4 : 0
+            return (term, baseScore + bonus)
+        }
+        .sorted { $0.1 > $1.1 }
+
+        var unique: [String] = []
+        var seen = Set<String>()
+        for (term, _) in ranked {
+            let key = term.lowercased()
+            if seen.insert(key).inserted {
+                unique.append(term)
+                if unique.count >= limit { break }
+            }
+        }
+        return unique
     }
 }

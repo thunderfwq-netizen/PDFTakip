@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import PDFKit
 
 @MainActor
@@ -13,6 +14,8 @@ final class ReaderViewModel: ObservableObject {
 
     @Published var isListening: Bool = false
     @Published var isSimulating: Bool = false
+    @Published var isPiPActive: Bool = false
+    @Published var audioInputLevel: Float = 0.0
     @Published var statusBanner: String = "PDF seçin ve okumaya başlayın"
     @Published var alertMessage: String?
     @Published var showAlert: Bool = false
@@ -24,25 +27,104 @@ final class ReaderViewModel: ObservableObject {
     // Kelime defteri ekleme modal durumu
     @Published var selectedTokenForVocab: WordToken?
     @Published var hasDeepgramKey: Bool = false
+    @Published var hasGeminiKey: Bool = false
 
     // MARK: - Dahili Servisler
-    private let extractor = PDFExtractor()
+    private nonisolated let extractor = PDFExtractor()
     private let matcher = WordMatcherEngine()
     private let persistence = PersistenceStore()
+    private let aiMeaningService = AIWordMeaningService()
+    let pipManager = PiPMiniCardManager()
+
     private let audioManager = BackgroundAudioManager()
+    private let appleAnalyzerSTT = SpeechAnalyzerService()
     private let appleSTT = SpeechRecognizerService()
     private let deepgramSTT = DeepgramWebSocketService()
 
     private var sessionTimer: Timer?
     private var simulatorTimer: Timer?
     private var isAppInForeground: Bool = true
+    private var isStartingListening: Bool = false
     private var lastProgressSaveDate: Date = .distantPast
+    private var documentKeyterms: [String] = []
+    private var skippedIndexSet: Set<Int> = []
+
+    private static let exportDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        f.locale = Locale(identifier: "tr_TR")
+        return f
+    }()
 
     init() {
         self.settings = persistence.loadSettings()
         self.vocabularyItems = persistence.loadVocabulary()
         self.hasDeepgramKey = (KeychainHelper.loadDeepgramAPIKey() != nil)
+        self.hasGeminiKey = (KeychainHelper.loadGeminiAPIKey() != nil)
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
+        configurePiPCallbacks()
         restoreLastOpenedPDFIfAvailable()
+        refreshPiPCard()
+    }
+
+    private func configurePiPCallbacks() {
+        pipManager.onTogglePlayPause = { [weak self] in
+            self?.toggleListening()
+        }
+        pipManager.onSkipWords = { [weak self] delta in
+            guard let self = self else { return }
+            self.jumpToWord(index: self.currentWordIndex + delta, announce: false)
+        }
+        pipManager.isCurrentlyPlayingProvider = { [weak self] in
+            guard let self = self else { return false }
+            return self.isListening || self.isSimulating
+        }
+        pipManager.onPiPStateChanged = { [weak self] active in
+            self?.isPiPActive = active
+            if active { self?.refreshPiPCard() }
+        }
+    }
+
+    func togglePiPMiniCard() {
+        refreshPiPCard()
+        pipManager.togglePiP()
+    }
+
+    func refreshPiPCard() {
+        guard let tokens = extractedDoc?.tokens, !tokens.isEmpty else {
+            pipManager.updateCard(
+                previousWords: "",
+                activeWord: "PDF Seçin",
+                nextWords: "Başlatınca kelime takibi burada görünür",
+                pageInfo: "0 / 0",
+                wpm: 0,
+                isListening: false,
+                highlightColor: settings.highlightColor.uiColor,
+                cardTheme: settings.pipTheme
+            )
+            return
+        }
+
+        let idx = max(0, min(currentWordIndex, tokens.count - 1))
+        let prevStart = max(0, idx - 4)
+        let prevStr = prevStart < idx ? tokens[prevStart..<idx].map(\.rawText).joined(separator: " ") : ""
+        let activeStr = tokens[idx].rawText
+        let nextEnd = min(tokens.count, idx + 5)
+        let nextStr = (idx + 1) < nextEnd ? tokens[(idx + 1)..<nextEnd].map(\.rawText).joined(separator: " ") : ""
+        let pageInfo = "\(tokens[idx].pageIndex + 1) / \(extractedDoc?.pageCount ?? 1)"
+
+        pipManager.updateCard(
+            previousWords: prevStr,
+            activeWord: activeStr,
+            nextWords: nextStr,
+            pageInfo: pageInfo,
+            wpm: stats.wordsPerMinute,
+            isListening: isListening || isSimulating,
+            highlightColor: settings.highlightColor.uiColor,
+            cardTheme: settings.pipTheme
+        )
+        pipManager.invalidatePlaybackState()
     }
 
     // MARK: - Hesaplanan Özellikler
@@ -127,6 +209,7 @@ final class ReaderViewModel: ObservableObject {
     private func applyLoadedDocument(_ doc: ExtractedPDFDocument, pdf: PDFDocument?) {
         extractedDoc = doc
         pdfDocument = pdf
+        documentKeyterms = TextNormalizer.extractKeyterms(from: doc.tokens, limit: 35)
         persistence.saveLastOpenedDocument(documentID: doc.documentID, fileName: doc.fileName, localURL: doc.localURL)
 
         let saved = persistence.loadProgress(for: doc.documentID)
@@ -140,6 +223,8 @@ final class ReaderViewModel: ObservableObject {
             tokens: doc.tokens,
             startIndex: resumeIndex,
             lookaheadWindow: settings.lookaheadWindowSize,
+            classroomMode: settings.classroomModeEnabled,
+            wideResyncEnabled: settings.wideResyncEnabled,
             localeIdentifier: settings.speechLanguage.rawValue
         )
 
@@ -148,6 +233,7 @@ final class ReaderViewModel: ObservableObject {
         } else {
             statusBanner = "\(doc.fileName) hazır (\(doc.tokens.count) kelime)"
         }
+        refreshPiPCard()
     }
 
     // MARK: - Sesli Takip Başlat / Durdur
@@ -160,6 +246,7 @@ final class ReaderViewModel: ObservableObject {
     }
 
     func startListening() {
+        guard !isStartingListening, !isListening else { return }
         guard extractedDoc != nil else {
             presentAlert("Lütfen önce bir PDF dosyası seçin.")
             return
@@ -169,27 +256,92 @@ final class ReaderViewModel: ObservableObject {
             stopSimulation()
         }
 
+        isStartingListening = true
         Task {
+            defer { isStartingListening = false }
             let micGranted = await audioManager.requestMicrophonePermission()
             guard micGranted else {
                 presentAlert(AudioEngineError.microphonePermissionDenied.localizedDescription)
                 return
             }
 
-            if settings.sttEngine == .appleSpeech {
+            switch settings.sttEngine {
+            case .appleAnalyzer:
                 let speechGranted = await appleSTT.requestAuthorization()
                 guard speechGranted else {
-                    presentAlert("Konuşma tanıma izni verilmedi. Lütfen Ayarlar > PDFTakip üzerinden izin verin.")
+                    presentAlert("Konuşma tanıma izni verilmedi. Lütfen Ayarlar > t'Lectio üzerinden izin verin.")
+                    return
+                }
+                let startedModern = await startAudioPipelineWithSpeechAnalyzer()
+                if !startedModern {
+                    startAudioPipelineWithAppleSTT()
+                }
+
+            case .appleSpeech:
+                let speechGranted = await appleSTT.requestAuthorization()
+                guard speechGranted else {
+                    presentAlert("Konuşma tanıma izni verilmedi. Lütfen Ayarlar > t'Lectio üzerinden izin verin.")
                     return
                 }
                 startAudioPipelineWithAppleSTT()
-            } else {
+
+            case .deepgramCloud:
                 guard let apiKey = KeychainHelper.loadDeepgramAPIKey(), !apiKey.isEmpty else {
-                    presentAlert("Deepgram Pro motoru için Ayarlar ekranından geçerli bir Deepgram API anahtarı girin.")
+                    presentAlert("Deepgram Nova-3 motoru için Ayarlar ekranından geçerli bir Deepgram API anahtarı girin.")
                     return
                 }
                 startAudioPipelineWithDeepgram(apiKey: apiKey)
             }
+        }
+    }
+
+    private func startAudioPipelineWithSpeechAnalyzer() async -> Bool {
+        matcher.resetTranscriptBuffer()
+
+        let started = await appleAnalyzerSTT.startIfSupported(
+            language: settings.speechLanguage,
+            onTranscript: { [weak self] transcript, _ in
+                Task { @MainActor [weak self] in
+                    self?.handleIncomingTranscript(transcript)
+                }
+            },
+            onStatusChange: { [weak self] status in
+                Task { @MainActor [weak self] in
+                    self?.statusBanner = status
+                }
+            }
+        )
+
+        guard started else { return false }
+
+        do {
+            try audioManager.startEngine(
+                classroomMode: settings.classroomModeEnabled,
+                onBuffer: { [weak self] buffer, format in
+                    self?.appleAnalyzerSTT.appendAudioBuffer(buffer, inputFormat: format)
+                },
+                onAudioLevel: { [weak self] level in
+                    DispatchQueue.main.async { [weak self] in guard let self, self.isAppInForeground else { return }; self.audioInputLevel = level }
+                },
+                onInterruptionBegan: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.statusBanner = "Ses kesintisi — bekleniyor..."
+                    }
+                },
+                onInterruptionEnded: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.statusBanner = "Kesinti bitti — SpeechAnalyzer devam ediyor"
+                    }
+                }
+            )
+            isListening = true
+            startSessionTimer()
+            refreshPiPCard()
+            return true
+        } catch {
+            appleAnalyzerSTT.stop()
+            presentAlert(error.localizedDescription)
+            return false
         }
     }
 
@@ -221,8 +373,12 @@ final class ReaderViewModel: ObservableObject {
 
         do {
             try audioManager.startEngine(
+                classroomMode: settings.classroomModeEnabled,
                 onBuffer: { [weak self] buffer, _ in
                     self?.appleSTT.appendAudioBuffer(buffer)
+                },
+                onAudioLevel: { [weak self] level in
+                    DispatchQueue.main.async { [weak self] in guard let self, self.isAppInForeground else { return }; self.audioInputLevel = level }
                 },
                 onInterruptionBegan: { [weak self] in
                     Task { @MainActor [weak self] in
@@ -238,6 +394,7 @@ final class ReaderViewModel: ObservableObject {
             )
             isListening = true
             startSessionTimer()
+            refreshPiPCard()
         } catch {
             appleSTT.stop()
             presentAlert(error.localizedDescription)
@@ -250,6 +407,8 @@ final class ReaderViewModel: ObservableObject {
         deepgramSTT.start(
             apiKey: apiKey,
             language: settings.speechLanguage,
+            model: settings.deepgramModel,
+            keyterms: documentKeyterms,
             onTranscript: { [weak self] transcript, _ in
                 Task { @MainActor [weak self] in
                     self?.handleIncomingTranscript(transcript)
@@ -270,8 +429,12 @@ final class ReaderViewModel: ObservableObject {
 
         do {
             try audioManager.startEngine(
+                classroomMode: settings.classroomModeEnabled,
                 onBuffer: { [weak self] buffer, format in
                     self?.deepgramSTT.sendAudioBuffer(buffer, inputFormat: format)
+                },
+                onAudioLevel: { [weak self] level in
+                    DispatchQueue.main.async { [weak self] in guard let self, self.isAppInForeground else { return }; self.audioInputLevel = level }
                 },
                 onInterruptionBegan: { [weak self] in
                     Task { @MainActor [weak self] in
@@ -286,6 +449,7 @@ final class ReaderViewModel: ObservableObject {
             )
             isListening = true
             startSessionTimer()
+            refreshPiPCard()
         } catch {
             deepgramSTT.stop()
             presentAlert(error.localizedDescription)
@@ -293,13 +457,16 @@ final class ReaderViewModel: ObservableObject {
     }
 
     func stopListening() {
-        audioManager.stopEngine()
+        audioManager.stopEngine(deactivateSession: !isPiPActive)
+        appleAnalyzerSTT.stop()
         appleSTT.stop()
         deepgramSTT.stop()
         isListening = false
+        audioInputLevel = 0.0
         stopSessionTimer()
         saveProgressNow()
         statusBanner = "Dinleme duraklatıldı"
+        refreshPiPCard()
     }
 
     func stopAllTracking() {
@@ -316,20 +483,28 @@ final class ReaderViewModel: ObservableObject {
         }
 
         currentWordIndex = update.newWordIndex
+        if update.wasWideResync, let token = extractedDoc?.tokens[safe: update.newWordIndex] {
+            statusBanner = "Sınıf otomatik yakalandı: S.\(token.pageIndex + 1) • ‘\(token.rawText)’"
+        }
         stats.wordsReadInSession += update.newlyAdvancedCount
 
         if !update.newlySkippedIndices.isEmpty {
-            for idx in update.newlySkippedIndices where !stats.skippedIndices.contains(idx) {
+            for idx in update.newlySkippedIndices where skippedIndexSet.insert(idx).inserted {
                 stats.skippedIndices.append(idx)
             }
         }
 
-        // Arka plandayken UI çizimini yormuyoruz; ön plandayken anında güncelliyoruz
+        // Arka plandayken ana UI çizimini yormuyoruz; ön plandayken anında güncelliyoruz
         if isAppInForeground {
             uiSyncedWordIndex = currentWordIndex
         }
 
-        if settings.sttEngine == .appleSpeech && currentWordIndex % 15 == 0 {
+        // Küçük PiP kartı aktifse arka planda da anlık güncelle
+        if pipManager.isPiPActive || isAppInForeground {
+            refreshPiPCard()
+        }
+
+        if settings.sttEngine == .appleSpeech && currentWordIndex % 8 == 0 {
             updateContextualHints()
         }
 
@@ -347,8 +522,8 @@ final class ReaderViewModel: ObservableObject {
         appleSTT.updateContextualStrings(upcoming)
     }
 
-    // MARK: - Dokunarak Atlama
-    func jumpToWord(index: Int) {
+    // MARK: - İstediğin Sayfanın İstediğin Yerinden Başlama / Dokunarak Atlama
+    func jumpToWord(index: Int, announce: Bool = true) {
         guard let tokens = extractedDoc?.tokens, !tokens.isEmpty else { return }
         let clamped = max(0, min(index, tokens.count - 1))
         currentWordIndex = clamped
@@ -356,6 +531,17 @@ final class ReaderViewModel: ObservableObject {
         matcher.jump(to: clamped)
         updateContextualHints()
         saveProgressNow()
+        refreshPiPCard()
+
+        if settings.hapticsEnabled {
+            let generator = UIImpactFeedbackGenerator(style: .light)
+            generator.impactOccurred()
+        }
+
+        if announce {
+            let token = tokens[clamped]
+            statusBanner = "Başlangıç: S.\(token.pageIndex + 1) • ‘\(token.rawText)’"
+        }
     }
 
     // MARK: - Dahili Test / Okuma Simülatörü (Mikrofonsuz)
@@ -428,6 +614,9 @@ final class ReaderViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self, (self.isListening || self.isSimulating) else { return }
                 self.stats.elapsedSeconds += 1
+                if self.isPiPActive {
+                    self.refreshPiPCard()
+                }
             }
         }
         if let timer = sessionTimer {
@@ -459,17 +648,39 @@ final class ReaderViewModel: ObservableObject {
 
     func updateSettings(_ newSettings: AppSettings) {
         let languageChanged = (settings.speechLanguage != newSettings.speechLanguage)
+        let audioPipelineChanged = (
+            settings.sttEngine != newSettings.sttEngine ||
+            settings.speechLanguage != newSettings.speechLanguage ||
+            settings.classroomModeEnabled != newSettings.classroomModeEnabled ||
+            settings.preferOnDeviceRecognition != newSettings.preferOnDeviceRecognition ||
+            settings.deepgramModel != newSettings.deepgramModel
+        )
+        let wasListening = isListening
+
         settings = newSettings
         persistence.saveSettings(newSettings)
-        matcher.updateLookahead(newSettings.lookaheadWindowSize)
+        UIApplication.shared.isIdleTimerDisabled = newSettings.keepScreenAwake
+        refreshPiPCard()
+        matcher.updateOptions(
+            lookahead: newSettings.lookaheadWindowSize,
+            classroomMode: newSettings.classroomModeEnabled,
+            wideResyncEnabled: newSettings.wideResyncEnabled
+        )
 
         if languageChanged, let doc = extractedDoc {
             matcher.configure(
                 tokens: doc.tokens,
                 startIndex: currentWordIndex,
                 lookaheadWindow: newSettings.lookaheadWindowSize,
+                classroomMode: newSettings.classroomModeEnabled,
+                wideResyncEnabled: newSettings.wideResyncEnabled,
                 localeIdentifier: newSettings.speechLanguage.rawValue
             )
+        }
+
+        if wasListening && audioPipelineChanged {
+            stopListening()
+            startListening()
         }
     }
 
@@ -483,9 +694,28 @@ final class ReaderViewModel: ObservableObject {
         hasDeepgramKey = false
         if settings.sttEngine == .deepgramCloud {
             var updated = settings
-            updated.sttEngine = .appleSpeech
+            updated.sttEngine = .appleAnalyzer
             updateSettings(updated)
         }
+    }
+
+    func saveGeminiKey(_ key: String) {
+        KeychainHelper.saveGeminiAPIKey(key)
+        hasGeminiKey = (KeychainHelper.loadGeminiAPIKey() != nil)
+    }
+
+    func deleteGeminiKey() {
+        KeychainHelper.deleteGeminiAPIKey()
+        hasGeminiKey = false
+    }
+
+    func explainWordWithAI(_ token: WordToken) async throws -> String {
+        try await aiMeaningService.explainWord(token.rawText, inSentence: token.sentenceContext)
+    }
+
+    func openAIWordLookupForActiveWord() {
+        guard let token = activeToken else { return }
+        selectedTokenForVocab = token
     }
 
     // MARK: - Kişisel Kelime Defteri
@@ -511,14 +741,11 @@ final class ReaderViewModel: ObservableObject {
 
     func exportVocabularyText() -> String {
         guard !vocabularyItems.isEmpty else {
-            return "PDFTakip Kelime Defteri şu an boş."
+            return "t'Lectio Kelime Defteri şu an boş."
         }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        formatter.locale = Locale(identifier: "tr_TR")
+        let formatter = Self.exportDateFormatter
 
-        var lines: [String] = ["=== PDFTakip Kişisel Kelime Defteri ===", ""]
+        var lines: [String] = ["=== t'Lectio Kişisel Kelime Defteri ===", ""]
         for item in vocabularyItems {
             lines.append("Kelime: \(item.word)")
             lines.append("Belge: \(item.documentName) (Sayfa \(item.pageNumber))")
@@ -534,6 +761,7 @@ final class ReaderViewModel: ObservableObject {
 
     func resetSessionStats() {
         stats = SessionStats()
+        skippedIndexSet.removeAll()
     }
 
     private func presentAlert(_ message: String) {

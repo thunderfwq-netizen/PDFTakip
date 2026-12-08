@@ -46,68 +46,108 @@ struct WordFlowLayout: Layout {
 
 /// Göz yormayan büyük puntolu akıcı okuma (Odak) görünümü.
 /// Kelimeye dokunarak atlama ve uzun basarak Kelime Defterine kaydetme destekler.
-struct FocusReaderView: View {
-    let tokens: [WordToken]
-    let activeWordIndex: Int
+struct FocusWordCell: View, Equatable {
+    let text: String
+    let isActive: Bool
+    let isPast: Bool
     let theme: ReaderTheme
     let highlightColor: Color
+    let highlightStyle: HighlightStyleOption
+    let fontDesign: FocusFontDesign
     let fontSize: Double
-    let onTapWord: (Int) -> Void
-    let onLongPressWord: (WordToken) -> Void
+    let dimPastWords: Bool
 
-    private let chunkSize = 48
-
-    private var chunks: [(id: Int, pageNumber: Int, slice: ArraySlice<WordToken>)] {
-        guard !tokens.isEmpty else { return [] }
-        var result: [(Int, Int, ArraySlice<WordToken>)] = []
-        var idx = 0
-        var chunkID = 0
-        while idx < tokens.count {
-            let end = min(tokens.count, idx + chunkSize)
-            let slice = tokens[idx..<end]
-            let pageNum = (slice.first?.pageIndex ?? 0) + 1
-            result.append((chunkID, pageNum, slice))
-            idx = end
-            chunkID += 1
-        }
-        return result
+    static func == (lhs: FocusWordCell, rhs: FocusWordCell) -> Bool {
+        lhs.isActive == rhs.isActive &&
+        lhs.isPast == rhs.isPast &&
+        lhs.theme == rhs.theme &&
+        lhs.highlightStyle == rhs.highlightStyle &&
+        lhs.fontDesign == rhs.fontDesign &&
+        lhs.fontSize == rhs.fontSize &&
+        lhs.dimPastWords == rhs.dimPastWords &&
+        lhs.text == rhs.text
     }
 
     var body: some View {
-        let allChunks = chunks
+        let textColor: Color = {
+            if isActive {
+                return highlightStyle == .filled ? .black : theme.primaryTextColor
+            }
+            return (isPast && dimPastWords) ? theme.secondaryTextColor : theme.primaryTextColor
+        }()
+
+        Text(text)
+            .font(.system(size: fontSize, weight: isActive ? .bold : .regular, design: fontDesign.swiftUIDesign))
+            .foregroundColor(textColor)
+            .padding(.horizontal, isActive ? 6 : 2)
+            .padding(.vertical, 2)
+            .background(
+                Group {
+                    if isActive {
+                        switch highlightStyle {
+                        case .filled:
+                            RoundedRectangle(cornerRadius: 6).fill(highlightColor)
+                        case .bordered:
+                            RoundedRectangle(cornerRadius: 6).stroke(highlightColor, lineWidth: 2.5)
+                        case .underline:
+                            VStack {
+                                Spacer()
+                                Capsule().fill(highlightColor).frame(height: 4)
+                            }
+                        }
+                    }
+                }
+            )
+    }
+}
+
+struct FocusReaderView: View {
+    let chunks: [FocusChunk]
+    let activeWordIndex: Int
+    let theme: ReaderTheme
+    let highlightColor: Color
+    let highlightStyle: HighlightStyleOption
+    let fontDesign: FocusFontDesign
+    let fontSize: Double
+    let lineSpacing: Double
+    let dimPastWords: Bool
+    let onTapWord: (Int) -> Void
+    let onLongPressWord: (WordToken) -> Void
+
+    var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
-                    ForEach(allChunks, id: \.id) { chunk in
+                    ForEach(chunks) { chunk in
                         VStack(alignment: .leading, spacing: 8) {
-                            if chunk.id == 0 || (chunk.slice.first?.pageIndex != allChunks[max(0, chunk.id - 1)].slice.first?.pageIndex) {
+                            if chunk.showPageHeader {
                                 Text("Sayfa \(chunk.pageNumber)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(theme.secondaryTextColor)
                                     .padding(.top, 4)
                             }
 
-                            WordFlowLayout(horizontalSpacing: 6, verticalSpacing: 10) {
-                                ForEach(chunk.slice) { token in
-                                    let isActive = (token.index == activeWordIndex)
-                                    let isPast = (token.index < activeWordIndex)
-
-                                    Text(token.rawText)
-                                        .font(.system(size: fontSize, weight: isActive ? .bold : .regular, design: .serif))
-                                        .foregroundColor(isActive ? .black : (isPast ? theme.secondaryTextColor : theme.primaryTextColor))
-                                        .padding(.horizontal, isActive ? 6 : 2)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6)
-                                                .fill(isActive ? highlightColor : Color.clear)
-                                        )
-                                        .id(token.index)
-                                        .onTapGesture {
-                                            onTapWord(token.index)
-                                        }
-                                        .onLongPressGesture(minimumDuration: 0.45) {
-                                            onLongPressWord(token)
-                                        }
+                            WordFlowLayout(horizontalSpacing: 6, verticalSpacing: CGFloat(lineSpacing)) {
+                                ForEach(chunk.tokens) { token in
+                                    FocusWordCell(
+                                        text: token.rawText,
+                                        isActive: token.index == activeWordIndex,
+                                        isPast: token.index < activeWordIndex,
+                                        theme: theme,
+                                        highlightColor: highlightColor,
+                                        highlightStyle: highlightStyle,
+                                        fontDesign: fontDesign,
+                                        fontSize: fontSize,
+                                        dimPastWords: dimPastWords
+                                    )
+                                    .equatable()
+                                    .id(token.index)
+                                    .onTapGesture {
+                                        onTapWord(token.index)
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.45) {
+                                        onLongPressWord(token)
+                                    }
                                 }
                             }
                         }
@@ -119,7 +159,7 @@ struct FocusReaderView: View {
             }
             .background(theme.backgroundColor)
             .onChange(of: activeWordIndex) { newIndex in
-                withAnimation(.easeInOut(duration: 0.22)) {
+                withAnimation(.easeOut(duration: 0.12)) {
                     proxy.scrollTo(newIndex, anchor: .center)
                 }
             }

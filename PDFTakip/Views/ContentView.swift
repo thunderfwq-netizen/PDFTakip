@@ -6,33 +6,40 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showFileImporter = false
-    @State private var showReportSheet = false
-    @State private var showVocabularySheet = false
-    @State private var showSettingsSheet = false
+    @State private var activeMenuTab: AppMenuTab?
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let doc = viewModel.extractedDoc, let pdf = viewModel.pdfDocument {
-                    // Çift Görünüm Modu (Orijinal PDF <-> Odak Akışı)
-                    Group {
+                    // Çift Görünüm Modu (Orijinal PDF <-> Odak Akışı — akıcı geçiş animasyonu)
+                    ZStack {
                         if viewModel.viewMode == .pdf {
                             PDFKitContainerView(
                                 pdfDocument: pdf,
                                 tokens: doc.tokens,
+                                tokensByPage: doc.tokensByPage,
                                 activeWordIndex: viewModel.uiSyncedWordIndex,
                                 highlightColor: viewModel.settings.highlightColor.uiColor,
                                 onTapWordIndex: { index in
                                     viewModel.jumpToWord(index: index)
                                 }
                             )
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .move(edge: .leading)),
+                                removal: .opacity.combined(with: .move(edge: .leading))
+                            ))
                         } else {
                             FocusReaderView(
-                                tokens: doc.tokens,
+                                chunks: doc.focusChunks,
                                 activeWordIndex: viewModel.uiSyncedWordIndex,
                                 theme: viewModel.settings.theme,
                                 highlightColor: viewModel.settings.highlightColor.swiftUIColor,
+                                highlightStyle: viewModel.settings.highlightStyle,
+                                fontDesign: viewModel.settings.focusFontDesign,
                                 fontSize: viewModel.settings.focusFontSize,
+                                lineSpacing: viewModel.settings.focusLineSpacing,
+                                dimPastWords: viewModel.settings.dimPastWords,
                                 onTapWord: { index in
                                     viewModel.jumpToWord(index: index)
                                 },
@@ -40,17 +47,24 @@ struct ContentView: View {
                                     viewModel.selectedTokenForVocab = token
                                 }
                             )
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .move(edge: .trailing)),
+                                removal: .opacity.combined(with: .move(edge: .trailing))
+                            ))
                         }
                     }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: viewModel.viewMode)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     emptyStateView
                 }
 
-                ControlBarView()
+                ControlBarView {
+                    activeMenuTab = .pageJump
+                }
             }
             .background(viewModel.settings.theme.backgroundColor)
-            .navigationTitle(viewModel.extractedDoc?.fileName ?? "PDFTakip")
+            .navigationTitle(viewModel.extractedDoc?.fileName ?? "t'Lectio")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -73,21 +87,28 @@ struct ContentView: View {
 
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
-                        showReportSheet = true
+                        viewModel.togglePiPMiniCard()
+                    } label: {
+                        Image(systemName: viewModel.isPiPActive ? "pip.exit" : "pip.enter")
+                    }
+                    .accessibilityLabel("Küçük Kart (PiP)")
+
+                    Button {
+                        activeMenuTab = .report
                     } label: {
                         Image(systemName: "chart.bar.xaxis")
                     }
                     .accessibilityLabel("Oturum Raporu")
 
                     Button {
-                        showVocabularySheet = true
+                        activeMenuTab = .vocabulary
                     } label: {
                         Image(systemName: "bookmark.fill")
                     }
                     .accessibilityLabel("Kelime Defteri")
 
                     Button {
-                        showSettingsSheet = true
+                        activeMenuTab = .settings
                     } label: {
                         Image(systemName: "gearshape.fill")
                     }
@@ -109,22 +130,21 @@ struct ContentView: View {
                     viewModel.showAlert = true
                 }
             }
-            .sheet(isPresented: $showReportSheet) {
-                SessionReportSheet()
+            .sheet(item: $activeMenuTab) { tab in
+                MenuHubSheet(selectedTab: tab)
                     .environmentObject(viewModel)
             }
-            .sheet(isPresented: $showVocabularySheet) {
-                VocabularyNotebookSheet()
-                    .environmentObject(viewModel)
-            }
-            .sheet(isPresented: $showSettingsSheet) {
-                SettingsSheet()
-                    .environmentObject(viewModel)
-            }
+            .background(
+                PiPHostLayerView(displayLayer: viewModel.pipManager.displayLayer)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            )
             .sheet(item: $viewModel.selectedTokenForVocab) { token in
                 AddVocabularyNoteSheet(token: token) { note in
                     viewModel.addVocabularyItem(token: token, note: note)
                 }
+                .environmentObject(viewModel)
             }
             .alert("Bilgi", isPresented: $viewModel.showAlert) {
                 Button("Tamam", role: .cancel) {}
@@ -139,9 +159,12 @@ struct ContentView: View {
 
     private var emptyStateView: some View {
         VStack(spacing: 18) {
-            Image(systemName: "doc.text.magnifyingglass")
-                .font(.system(size: 56))
-                .foregroundColor(.accentColor)
+            Image("AppLogo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 96, height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
 
             Text("Sesli PDF Takibine Hazır")
                 .font(.title2.bold())

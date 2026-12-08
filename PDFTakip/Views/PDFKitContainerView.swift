@@ -6,6 +6,7 @@ import PDFKit
 struct PDFKitContainerView: UIViewRepresentable {
     let pdfDocument: PDFDocument
     let tokens: [WordToken]
+    let tokensByPage: [Int: [WordToken]]
     let activeWordIndex: Int
     let highlightColor: UIColor
     let onTapWordIndex: (Int) -> Void
@@ -20,6 +21,8 @@ struct PDFKitContainerView: UIViewRepresentable {
         pdfView.displayMode = .singlePageContinuous
         pdfView.displayDirection = .vertical
         pdfView.usePageViewController(false)
+        pdfView.pageShadowsEnabled = false
+        pdfView.interpolationQuality = .medium
         pdfView.document = pdfDocument
 
         let tapGesture = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
@@ -43,6 +46,10 @@ struct PDFKitContainerView: UIViewRepresentable {
             wordIndex: activeWordIndex,
             color: highlightColor
         )
+    }
+
+    static func dismantleUIView(_ uiView: PDFView, coordinator: Coordinator) {
+        coordinator.clearExistingHighlight()
     }
 
     final class Coordinator: NSObject {
@@ -112,8 +119,8 @@ struct PDFKitContainerView: UIViewRepresentable {
 
             let pagePoint = pdfView.convert(locationInView, to: page)
 
-            // Tıklanan sayfadaki en yakın kelimeyi bul
-            let pageTokens = parent.tokens.filter { $0.pageIndex == pageIndex && $0.bounds != .zero }
+            // Tıklanan sayfadaki en yakın kelimeyi O(1) sözlükten bul
+            let pageTokens = (parent.tokensByPage[pageIndex] ?? []).filter { $0.bounds != .zero }
             guard !pageTokens.isEmpty else { return }
 
             if let exact = pageTokens.first(where: { $0.bounds.insetBy(dx: -6, dy: -6).contains(pagePoint) }) {

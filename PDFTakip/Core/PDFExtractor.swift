@@ -19,8 +19,9 @@ enum PDFExtractionError: LocalizedError {
     }
 }
 
-final class PDFExtractor {
+final class PDFExtractor: Sendable {
     private static let importedFolderName = "ImportedPDFs"
+    private static let cachedWordRegex = try? NSRegularExpression(pattern: #"[^\s]+"#, options: [])
 
     /// iOS Dosyalar uygulamasından seçilen security-scoped URL'yi güvenli şekilde uygulama Belgeler klasörüne kopyalar ve kelimeleri çıkarır.
     func importAndExtract(from securityScopedURL: URL, localeIdentifier: String) throws -> ExtractedPDFDocument {
@@ -62,20 +63,21 @@ final class PDFExtractor {
         var allTokens: [WordToken] = []
         var globalIndex = 0
 
-        let wordRegex = try? NSRegularExpression(pattern: #"[^\s]+"#, options: [])
+        let wordRegex = Self.cachedWordRegex
 
         for pageIndex in 0..<pdfDoc.pageCount {
-            guard let page = pdfDoc.page(at: pageIndex),
-                  let rawPageText = page.string,
-                  !rawPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                continue
-            }
+            autoreleasepool {
+                guard let page = pdfDoc.page(at: pageIndex),
+                      let rawPageText = page.string,
+                      !rawPageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return
+                }
 
             let nsText = rawPageText as NSString
             let fullRange = NSRange(location: 0, length: nsText.length)
-            guard let matches = wordRegex?.matches(in: rawPageText, options: [], range: fullRange) else {
-                continue
-            }
+                guard let matches = wordRegex?.matches(in: rawPageText, options: [], range: fullRange) else {
+                    return
+                }
 
             var matchIdx = 0
             while matchIdx < matches.count {
@@ -120,6 +122,7 @@ final class PDFExtractor {
                 }
 
                 matchIdx += 1
+            }
             }
         }
 

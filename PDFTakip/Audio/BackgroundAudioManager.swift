@@ -10,7 +10,7 @@ enum AudioEngineError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .microphonePermissionDenied:
-            return "Mikrofon izni verilmedi. Lütfen iPhone Ayarlar > PDFTakip bölümünden mikrofon erişimini açın."
+            return "Mikrofon izni verilmedi. Lütfen iPhone Ayarlar > t'Lectio bölümünden mikrofon erişimini açın."
         case .sessionActivationFailed(let detail):
             return "Ses oturumu başlatılamadı: \(detail)"
         case .invalidInputFormat:
@@ -24,13 +24,17 @@ enum AudioEngineError: LocalizedError {
 /// Ekran kilitliyken veya uygulama arka plandayken AVAudioEngine'i kesintisiz canlı tutan ses yöneticisi.
 final class BackgroundAudioManager {
     private let audioEngine = AVAudioEngine()
+    private let dspProcessor = ClassroomAudioProcessor()
     private let lock = NSLock()
 
     private var bufferHandler: ((AVAudioPCMBuffer, AVAudioFormat) -> Void)?
+    private var levelHandler: ((Float) -> Void)?
     private var interruptionBeganHandler: (() -> Void)?
     private var interruptionEndedHandler: (() -> Void)?
     private var isRunning = false
     private var isTapInstalled = false
+    private var classroomModeEnabled = true
+    private var lastLevelEmitTime: CFAbsoluteTime = 0
 
     init() {
         registerNotifications()
@@ -51,24 +55,30 @@ final class BackgroundAudioManager {
 
     /// Uygulama ön plandayken "Başlat" butonuna dokunulduğunda çağrılır.
     func startEngine(
+        classroomMode: Bool = true,
         onBuffer: @escaping (AVAudioPCMBuffer, AVAudioFormat) -> Void,
+        onAudioLevel: @escaping (Float) -> Void = { _ in },
         onInterruptionBegan: @escaping () -> Void,
         onInterruptionEnded: @escaping () -> Void
     ) throws {
         lock.lock()
+        self.classroomModeEnabled = classroomMode
         self.bufferHandler = onBuffer
+        self.levelHandler = onAudioLevel
         self.interruptionBeganHandler = onInterruptionBegan
         self.interruptionEndedHandler = onInterruptionEnded
         lock.unlock()
 
+        dspProcessor.reset()
         try configureAudioSession()
         try installTapAndStart()
     }
 
-    func stopEngine() {
+    func stopEngine(deactivateSession: Bool = true) {
         lock.lock()
         isRunning = false
         bufferHandler = nil
+        levelHandler = nil
         lock.unlock()
 
         if isTapInstalled {
@@ -79,19 +89,31 @@ final class BackgroundAudioManager {
             audioEngine.stop()
         }
 
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if deactivateSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
+        lock.lock()
+        let isClassroom = classroomModeEnabled
+        lock.unlock()
+
         do {
+            // Sınıf modunda uzak sesleri daha güçlü alan .videoRecording profili kullanılır
+            let preferredMode: AVAudioSession.Mode = isClassroom ? .videoRecording : .measurement
             try session.setCategory(
                 .playAndRecord,
-                mode: .measurement,
+                mode: preferredMode,
                 options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker]
             )
-            try session.setPreferredIOBufferDuration(0.02)
+            try session.setPreferredIOBufferDuration(0.01)
             try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+            if isClassroom && session.isInputGainSettable {
+                try? session.setInputGain(1.0)
+            }
         } catch {
             throw AudioEngineError.sessionActivationFailed(error.localizedDescription)
         }
@@ -109,11 +131,20 @@ final class BackgroundAudioManager {
             throw AudioEngineError.invalidInputFormat
         }
 
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, _ in
             guard let self = self else { return }
             self.lock.lock()
             let handler = self.bufferHandler
+            let levelCb = self.levelHandler
+            let isClassroom = self.classroomModeEnabled
             self.lock.unlock()
+
+            let level = self.dspProcessor.processInPlace(buffer, sampleRate: format.sampleRate, classroomMode: isClassroom)
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - self.lastLevelEmitTime >= 0.08 {
+                self.lastLevelEmitTime = now
+                levelCb?(level)
+            }
             handler?(buffer, format)
         }
         isTapInstalled = true

@@ -7,6 +7,8 @@ struct SettingsSheet: View {
     @State private var draftSettings: AppSettings = AppSettings()
     @State private var apiKeyInput: String = ""
     @State private var keySavedFeedback: String?
+    @State private var geminiKeyInput: String = ""
+    @State private var geminiSavedFeedback: String?
 
     var body: some View {
         NavigationStack {
@@ -24,11 +26,21 @@ struct SettingsSheet: View {
                         }
                     }
 
-                    if draftSettings.sttEngine == .appleSpeech {
+                    if draftSettings.sttEngine == .appleSpeech || draftSettings.sttEngine == .appleAnalyzer {
                         Toggle("Cihaz İçi (Çevrimdışı) Öncelikli", isOn: $draftSettings.preferOnDeviceRecognition)
                     }
 
-                    Stepper("İleri Bakış Penceresi: \(draftSettings.lookaheadWindowSize) kelime", value: $draftSettings.lookaheadWindowSize, in: 6...10)
+                    if draftSettings.sttEngine == .deepgramCloud {
+                        Picker("Deepgram Modeli", selection: $draftSettings.deepgramModel) {
+                            ForEach(DeepgramModelOption.allCases) { model in
+                                Text(model.displayName).tag(model)
+                            }
+                        }
+                    }
+
+                    Toggle("Sınıf / Uzak Ses Modu (AGC + Gürültü Filtresi)", isOn: $draftSettings.classroomModeEnabled)
+                    Toggle("Otomatik Yeniden Kilitlen (120 Kelime Tarama)", isOn: $draftSettings.wideResyncEnabled)
+                    Stepper("İleri Bakış Penceresi: \(draftSettings.lookaheadWindowSize) kelime", value: $draftSettings.lookaheadWindowSize, in: 6...14)
                 }
 
                 Section("Deepgram Pro API Anahtarı (iOS Keychain)") {
@@ -67,9 +79,54 @@ struct SettingsSheet: View {
                     }
                 }
 
-                Section("Görünüm ve Tema") {
-                    Picker("Tema", selection: $draftSettings.theme) {
+                Section("Yapay Zeka Kelime Anlamı (Gemini API)") {
+                    SecureField("Ücretsiz Gemini API Anahtarı", text: $geminiKeyInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    HStack {
+                        Button("Keychain'e Kaydet") {
+                            viewModel.saveGeminiKey(geminiKeyInput)
+                            geminiKeyInput = ""
+                            geminiSavedFeedback = "Gemini API anahtarı Keychain'de güvenle saklandı."
+                        }
+                        .disabled(geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Spacer()
+
+                        if viewModel.hasGeminiKey {
+                            Button("Sil", role: .destructive) {
+                                viewModel.deleteGeminiKey()
+                                geminiSavedFeedback = "Gemini API anahtarı silindi."
+                            }
+                        }
+                    }
+
+                    if viewModel.hasGeminiKey {
+                        Label("Gemini API anahtarı kayıtlı", systemImage: "sparkles")
+                            .font(.caption)
+                            .foregroundColor(.green)
+                    }
+
+                    if let feedback = geminiSavedFeedback {
+                        Text(feedback)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Toggle("Kelimeye Basınca AI Otomatik Açıklasın", isOn: $draftSettings.autoFetchAIMeaning)
+                }
+
+                Section("Görünüm ve Kişiselleştirme") {
+                    Picker("Uygulama Teması", selection: $draftSettings.theme) {
                         ForEach(ReaderTheme.allCases) { theme in
+                            Text(theme.rawValue).tag(theme)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker("Küçük Kart (PiP) Teması", selection: $draftSettings.pipTheme) {
+                        ForEach(PiPCardTheme.allCases) { theme in
                             Text(theme.rawValue).tag(theme)
                         }
                     }
@@ -87,10 +144,32 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    Picker("Vurgu Stili (Odak)", selection: $draftSettings.highlightStyle) {
+                        ForEach(HighlightStyleOption.allCases) { style in
+                            Text(style.rawValue).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker("Odak Yazı Tipi", selection: $draftSettings.focusFontDesign) {
+                        ForEach(FocusFontDesign.allCases) { design in
+                            Text(design.rawValue).tag(design)
+                        }
+                    }
+
                     VStack(alignment: .leading) {
-                        Text("Odak Modu Yazı Boyutu: \(Int(draftSettings.focusFontSize)) pt")
+                        Text("Odak Yazı Boyutu: \(Int(draftSettings.focusFontSize)) pt")
                         Slider(value: $draftSettings.focusFontSize, in: 16...36, step: 1)
                     }
+
+                    VStack(alignment: .leading) {
+                        Text("Satır Aralığı: \(Int(draftSettings.focusLineSpacing)) pt")
+                        Slider(value: $draftSettings.focusLineSpacing, in: 6...22, step: 2)
+                    }
+
+                    Toggle("Okunan Kelimeleri Soluklaştır", isOn: $draftSettings.dimPastWords)
+                    Toggle("Okurken Ekranı Açık Tut", isOn: $draftSettings.keepScreenAwake)
+                    Toggle("Dokunma Titreşimi", isOn: $draftSettings.hapticsEnabled)
                 }
 
                 Section("Dahili Test / Simülasyon Modu") {

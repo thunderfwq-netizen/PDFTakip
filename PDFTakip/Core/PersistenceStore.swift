@@ -2,6 +2,7 @@ import Foundation
 
 final class PersistenceStore {
     private let defaults = UserDefaults.standard
+    private let ioQueue = DispatchQueue(label: "com.pdftakip.persistence.io", qos: .utility)
     private let settingsKey = "pdftakip.settings.v1"
     private let progressMapKey = "pdftakip.progressMap.v1"
     private let vocabularyKey = "pdftakip.vocabulary.v1"
@@ -34,10 +35,13 @@ final class PersistenceStore {
     }
 
     func saveProgress(_ progress: SavedReadingProgress) {
-        var all = loadAllProgress()
-        all[progress.documentID] = progress
-        if let data = try? JSONEncoder().encode(all) {
-            defaults.set(data, forKey: progressMapKey)
+        ioQueue.async { [weak self] in
+            guard let self = self else { return }
+            var all = self.loadAllProgress()
+            all[progress.documentID] = progress
+            if let data = try? JSONEncoder().encode(all) {
+                self.defaults.set(data, forKey: self.progressMapKey)
+            }
         }
     }
 

@@ -14,10 +14,25 @@ enum ReaderViewMode: String, CaseIterable, Identifiable {
 }
 
 enum STTEngineMode: String, CaseIterable, Identifiable, Codable {
-    case appleSpeech = "Apple Yerel (Ücretsiz)"
-    case deepgramCloud = "Deepgram Pro (Bulut)"
+    case appleAnalyzer = "Apple Yeni Nesil (iOS 26/27)"
+    case appleSpeech = "Apple Klasik (iOS 16+)"
+    case deepgramCloud = "Deepgram Nova-3 (Pro)"
 
     var id: String { rawValue }
+}
+
+enum DeepgramModelOption: String, CaseIterable, Identifiable, Codable {
+    case nova3 = "nova-3"
+    case nova2 = "nova-2"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .nova3: return "Nova-3 (En Hızlı & Doğru)"
+        case .nova2: return "Nova-2 (Yedek)"
+        }
+    }
 }
 
 enum SpeechLanguage: String, CaseIterable, Identifiable, Codable {
